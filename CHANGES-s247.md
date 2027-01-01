@@ -1,6 +1,6 @@
 # What this fork changes
 
-The branch `s247` is oiweiwei/go-msrpc v1.6.7 with the changes below. Its tags are `v1.6.7-s247.<n>`; a tag is never moved.
+The branch `s247` is oiweiwei/go-msrpc v1.6.7 with the changes below, on go-smb2.fork v1.1.0 and gokrb5.fork v9.0.11. Its tags are `v1.6.7-s247.<n>`; a tag is never moved.
 Import paths and the `module` line are the original ones, so `go.mod` uses it with `replace`.
 
 Packages that the program does not need are removed, in a commit of their own.

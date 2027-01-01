@@ -2,12 +2,12 @@
 
 module github.com/oiweiwei/go-msrpc
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/jcmturner/gofork v1.7.6
-	github.com/oiweiwei/go-smb2.fork v1.0.2
-	github.com/oiweiwei/gokrb5.fork/v9 v9.0.8
+	github.com/oiweiwei/go-smb2.fork v1.1.0
+	github.com/oiweiwei/gokrb5.fork/v9 v9.0.11
 	golang.org/x/crypto v0.62.0
 )
 
@@ -17,6 +17,6 @@ require (
 )
 
 replace (
-	github.com/oiweiwei/go-smb2.fork => github.com/johnpandian-t-5194/go-smb2.fork v1.0.2-s247.1
-	github.com/oiweiwei/gokrb5.fork/v9 => github.com/johnpandian-t-5194/gokrb5.fork/v9 v9.0.8-s247.1
+	github.com/oiweiwei/go-smb2.fork => github.com/johnpandian-t-5194/go-smb2.fork v1.1.0-s247.1
+	github.com/oiweiwei/gokrb5.fork/v9 => github.com/johnpandian-t-5194/gokrb5.fork/v9 v9.0.11-s247.1
 )
