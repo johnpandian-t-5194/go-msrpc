@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package dcerpc
 
 import (
@@ -13,6 +15,8 @@ var (
 	ErrPacketTooLong = errors.New("packet is too long")
 	// Too small buffer error.
 	ErrBufferTooSmall = errors.New("buffer is too small")
+	// A length in a packet that cannot be right.
+	ErrLength = errors.New("a length in a packet is not right")
 )
 
 // Call interface provides the exclusive access to the transport.
@@ -163,6 +167,9 @@ func (c *transport) ReadBuffer(ctx context.Context, p []byte) (Header, error) {
 	// check fragment length.
 	if int(hdr.FragLength) > len(p) {
 		return hdr, ErrPacketTooLong
+	}
+	if hdr.FragLength < HeaderSize {
+		return hdr, ErrLength
 	}
 	// read remaining fragment.
 	if err := doWithTimeout(ctx, c.settings.Timeout, func() error {
@@ -349,7 +356,7 @@ func newTimer(t **time.Timer, dur time.Duration) {
 		return
 	}
 	if !(*t).Stop() {
-		<-((*t).C)
+		drain(*t)
 	}
 	(*t).Reset(dur)
 }
@@ -357,7 +364,15 @@ func newTimer(t **time.Timer, dur time.Duration) {
 // clearTimer.
 func clearTimer(t **time.Timer) {
 	if *t != nil && !(*t).Stop() {
-		<-((*t).C)
+		drain(*t)
+	}
+}
+
+// drain empties the channel of a stopped timer; its value may have been taken already.
+func drain(t *time.Timer) {
+	select {
+	case <-t.C:
+	default:
 	}
 }
 
@@ -366,6 +381,7 @@ func doWithTimeout(ctx context.Context, timeout time.Duration, f func() error) e
 
 	done := make(chan error, 1)
 	go func() {
+		defer guard("a read or write", func(err error) { done <- err })
 		done <- f()
 	}()
 
@@ -382,7 +398,7 @@ func doWithTimeout(ctx context.Context, timeout time.Duration, f func() error) e
 	}
 
 	if !timer.Stop() {
-		<-timer.C
+		drain(timer)
 	}
 
 	return err

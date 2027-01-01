@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package binxml
 
 import (
@@ -26,16 +28,28 @@ func RenderXML(b []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return NewRenderer().Render(rs.Document), nil
+	w := NewRenderer()
+	text := w.Render(rs.Document)
+	if w.Cut() {
+		return "", fmt.Errorf("the event has more than %d bytes of text", MostText)
+	}
+	return text, nil
 }
 
 type Renderer struct {
 	w          *strings.Builder
 	vs         []*Value
 	EscapeText bool
+	cut        *bool
 }
 
-func NewRenderer() *Renderer { return &Renderer{w: &strings.Builder{}} }
+// MostText is the longest text of one event; lists of values in each other can ask for any length.
+const MostText = 4 << 20
+
+func NewRenderer() *Renderer { return &Renderer{w: &strings.Builder{}, cut: new(bool)} }
+
+// Cut tells that the event had more text than MostText.
+func (r *Renderer) Cut() bool { return *r.cut }
 
 func (r *Renderer) Render(o interface{}) string {
 	r.render(o)
@@ -43,12 +57,17 @@ func (r *Renderer) Render(o interface{}) string {
 }
 
 func (r *Renderer) withValues(values []*Value) *Renderer {
-	return &Renderer{r.w, values, r.EscapeText}
+	return &Renderer{r.w, values, r.EscapeText, r.cut}
 }
 
 func (r *Renderer) render(o interface{}) {
 
 	if reflect.ValueOf(o).IsNil() {
+		return
+	}
+
+	if r.w.Len() > MostText {
+		*r.cut = true
 		return
 	}
 
@@ -171,14 +190,14 @@ func (r *Renderer) render(o interface{}) {
 			case String, ANSIString:
 				r.writeTextValue(value.(string))
 			case Int8, Uint8, Int16, Uint16,
-				Int32, Uint32, Int64, Uint64, Float32, Float64, Bool, Binary, HexInt32, HexInt64:
+				Int32, Uint32, Int64, Uint64, Float32, Float64, Bool, Binary, SizeT, HexInt32, HexInt64:
 				r.w.WriteString(fmt.Sprintf("%v", value))
 			case GUID:
 				r.w.WriteString("{")
 				r.w.WriteString(strings.ToUpper(value.(*uuid.UUID).String()))
 				r.w.WriteString("}")
 			case FileTime, SysTime:
-				r.w.WriteString(value.(time.Time).UTC().Format(time.RFC3339))
+				r.w.WriteString(value.(time.Time).UTC().Format("2006-01-02T15:04:05.9999999Z07:00"))
 			case SID:
 				r.w.WriteString(value.(*dtyp.SID).String())
 			case BinXML:

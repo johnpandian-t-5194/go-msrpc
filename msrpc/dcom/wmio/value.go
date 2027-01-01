@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package wmio
 
 import (
@@ -347,7 +349,9 @@ func (o *Value) Decode(r *Codec) error {
 			r.Begin("*")
 			sz := uint32(0)
 			if o.Type.IsArray() {
-				r.ReadData(&sz)
+				if r.ReadData(&sz); r.Err() != nil || !r.has(sz) || !r.take(16*int(sz)) {
+					return r.Err()
+				}
 			}
 			switch o.Type {
 			case CIMObject:

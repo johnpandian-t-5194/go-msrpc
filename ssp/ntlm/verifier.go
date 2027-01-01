@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package ntlm
 
 import (
@@ -25,15 +27,11 @@ func (v *LocalVerifier) Lookup(ctx context.Context, cred Credential) (Credential
 
 func (v *LocalVerifier) VerifyChallenge(ctx context.Context, session *SecurityParameters, cred Credential, nonce []byte, am *AuthenticateMessage) (*ChallengeResponse, error) {
 
-	var (
-		ntlm NTLMVersion
-	)
-
-	ntlm = &V1{Config: v.Config, SecurityParameters: session}
-
-	if len(am.NTChallengeResponse) > 24 {
-		ntlm = &V2{Config: v.Config, SecurityParameters: session}
+	if n := len(am.NTChallengeResponse); n > 0 && n <= 24 {
+		return nil, fmt.Errorf("ntlm: local provider: NTLMv1 is not supported")
 	}
+
+	ntlm := &V2{Config: v.Config, SecurityParameters: session}
 
 	cred, ok := v.Lookup(ctx, cred)
 	if !ok {

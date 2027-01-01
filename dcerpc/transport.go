@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package dcerpc
 
 import (
@@ -7,7 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/rs/zerolog"
+	"github.com/oiweiwei/go-msrpc/internal/zerolog"
 
 	"github.com/oiweiwei/go-msrpc/smb2"
 	"github.com/oiweiwei/go-msrpc/ssp/gssapi"
@@ -19,6 +21,9 @@ var (
 	// The transport is closed.
 	ErrClosed = errors.New("transport is closed")
 )
+
+// MustRecvFragSize is the size of a packet that every side takes.
+const MustRecvFragSize = 1432
 
 // transport represents the single TCP/IP connection or instance
 // of the named pipe.
@@ -415,6 +420,10 @@ func (c *transport) Bind(ctx context.Context, opts ...Option) (Conn, error) {
 
 	case *BindAck:
 
+		if pdu.MaxRecvFrag < MustRecvFragSize || pdu.MaxXmitFrag < MustRecvFragSize {
+			return nil, c.asyncClose(ctx, fmt.Errorf("bind: packets of %d and %d bytes: %w", pdu.MaxRecvFrag, pdu.MaxXmitFrag, ErrLength))
+		}
+
 		sz := c.settings.FragmentSize()
 
 		// save retrieved parameters.
@@ -510,10 +519,18 @@ func (c *transport) Bind(ctx context.Context, opts ...Option) (Conn, error) {
 
 	c.Binded()
 
+	c.loops(ctx)
+
+	return c.makeConn(o), nil
+}
+
+// loops starts the receiver and the sender of a transport that is bound.
+func (c *transport) loops(ctx context.Context) {
 	// run receiver.
 	c.closeWait.Add(1)
 	go func() {
 		defer c.closeWait.Done()
+		defer guard("the receiver", func(err error) { c.WithErr(err) })
 		if err := c.recvLoop(ctx); err != nil {
 			c.WithErr(err)
 			c.logger.Info().Err(err).Msg("receiver terminated")
@@ -524,13 +541,12 @@ func (c *transport) Bind(ctx context.Context, opts ...Option) (Conn, error) {
 	c.closeWait.Add(1)
 	go func() {
 		defer c.closeWait.Done()
+		defer guard("the sender", func(err error) { c.WithErr(err) })
 		if err := c.sendLoop(ctx); err != nil {
 			c.WithErr(err)
 			c.logger.Info().Err(err).Msg("sender terminated")
 		}
 	}()
-
-	return c.makeConn(o), nil
 }
 
 // WritePacket function encodes and writes packet to the connection.
@@ -615,7 +631,8 @@ func (t *transport) readPacket(ctx context.Context, call Call, pkt *Packet) (*Pa
 func (t *transport) shutdown(ctx context.Context) error {
 
 	if !t.IsBinded() {
-		return nil
+		// a bind that failed leaves no loops, but its connection.
+		return t.cc.Close()
 	}
 
 	t.logger.Debug().Msg("closing sender/receiver loops")
@@ -638,7 +655,10 @@ func (t *transport) shutdown(ctx context.Context) error {
 
 func (t *transport) asyncClose(ctx context.Context, err error) error {
 	if err != nil {
-		go func() { t.logger.Err(t.Close(ctx)).Msg("transport is closing") }()
+		go func() {
+			defer guard("the end of a transport", func(err error) { t.WithErr(err) })
+			t.logger.Err(t.Close(ctx)).Msg("transport is closing")
+		}()
 	}
 	return err
 }

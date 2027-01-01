@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package binxml
 
 import (
@@ -63,6 +65,9 @@ func (o *ResultSet) Decode(r *Reader) error {
 	})
 
 	r.Read(&o.SubqueriesLength)
+	if !r.has(o.SubqueriesLength, 4) {
+		return r.err
+	}
 	o.Subqueries = make([]uint32, o.SubqueriesLength)
 	for i := 0; i < int(o.SubqueriesLength); i++ {
 		r.Read(&o.Subqueries[i])
@@ -121,6 +126,9 @@ func (o *Bookmark) Decode(r *Reader) error {
 	r.Read(&o.ReadDirection)
 	r.Read(&o.RecordIDsOffset)
 
+	if !r.has(o.LogRecordNumbersSize, 8) {
+		return r.err
+	}
 	o.LogRecordNumbers = make([]uint64, o.LogRecordNumbersSize)
 	for i := 0; i < int(o.LogRecordNumbersSize); i++ {
 		r.Read(&o.LogRecordNumbers[i])
@@ -265,7 +273,7 @@ func (o *Element) Decode(r *Reader) error {
 		case 0x02:
 			for {
 				c := &Content{}
-				if c.ReadTag(r); c.Type == 0x04 {
+				if c.ReadTag(r); c.Type == 0x04 || r.err != nil {
 					break
 				}
 				r.Begin(fmt.Sprintf("content_%d", len(o.Content)))
@@ -342,8 +350,10 @@ func (o *Template) Decode(r *Reader) error {
 	r.Read(&o.Length)
 
 	// first read template bytes.
-	b := make([]byte, o.Length)
-	r.Read(b)
+	b := r.take(o.Length)
+	if r.err != nil {
+		return r.err
+	}
 
 	// decode values.
 	r.Read(&o.Values)
@@ -369,6 +379,9 @@ func (o *TemplateValues) Decode(r *Reader) error {
 	r.Begin("template_values")
 
 	r.Read(&o.ValuesLength)
+	if !r.has(o.ValuesLength, 4) {
+		return r.err
+	}
 	o.Values = make([]*Value, o.ValuesLength)
 
 	for i := range o.Values {
@@ -378,9 +391,11 @@ func (o *TemplateValues) Decode(r *Reader) error {
 
 	for _, v := range o.Values {
 		if v.Length != 0 {
-			b := make([]byte, v.Length)
-			r.Read(b)
-			if err := v.DecodeValue(b); err != nil {
+			b := r.take(uint32(v.Length))
+			if r.err != nil {
+				return r.err
+			}
+			if err := v.decodeValue(b, r.depth); err != nil {
 				return r.WithErr(err)
 			}
 		}

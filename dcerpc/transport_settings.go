@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package dcerpc
 
 import (
@@ -5,8 +7,8 @@ import (
 	"net"
 	"time"
 
+	"github.com/oiweiwei/go-msrpc/internal/zerolog"
 	"github.com/oiweiwei/go-smb2.fork"
-	"github.com/rs/zerolog"
 
 	"github.com/oiweiwei/go-msrpc/ndr"
 )

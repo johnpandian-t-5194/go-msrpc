@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package wmio
 
 import (
@@ -18,7 +20,7 @@ func Marshal(obj *Object) ([]byte, error) {
 }
 
 func Unmarshal(b []byte) (*Object, error) {
-	if !bytes.Equal(cimSignature[:], b[:4]) {
+	if !bytes.HasPrefix(b, cimSignature[:]) {
 		return nil, fmt.Errorf("invalid signature")
 	}
 	obj := &Object{}
@@ -108,6 +110,10 @@ func (o *Object) Properties() Values {
 
 	var values = make(Values)
 
+	if o.Class == nil {
+		return values
+	}
+
 	values["_CurrentClass"] = o.Class.CurrentClass.Name
 	values["_BaseClass"] = o.Class.ParentClass.Name
 
@@ -121,6 +127,11 @@ func (o *Object) Properties() Values {
 func (o *Object) Values() Values {
 
 	var values = make(Values)
+
+	if o.Instance == nil {
+		// a class has no values.
+		return values
+	}
 
 	for _, prop := range o.Instance.Properties {
 		switch value := prop.Value.Value.(type) {
@@ -322,6 +333,9 @@ func (o *Instance) DecodeInstanceNoClass(r *Codec) error {
 		o.Properties = make([]*Property, pSz)
 		for i := range o.Properties {
 			cp := o.CurrentClass.Properties[i]
+			if int(cp.Order) >= pSz || o.Properties[cp.Order] != nil {
+				return fmt.Errorf("property %d has the place %d of %d", i, cp.Order, pSz)
+			}
 			o.Properties[cp.Order] = &Property{Name: cp.Name, Value: cp.Value, Offset: cp.Offset, Order: cp.Order}
 		}
 
@@ -341,12 +355,11 @@ func (o *Instance) DecodeInstanceNoClass(r *Codec) error {
 				}
 			}
 
-			vT := make([]byte, r.Len())
-			r.ReadData(vT)
+			vT := r.buf.Next(r.Len())
 
 			for i := range o.Properties {
 				if !o.Properties[i].Nullable && !o.Properties[i].InheritDefault {
-					r.DecodeWithBytes(vT[o.Properties[i].Offset:], &o.Properties[i].Value)
+					r.DecodeWithBytes(r.from(vT, o.Properties[i].Offset), &o.Properties[i].Value)
 				}
 			}
 
@@ -604,7 +617,7 @@ func (o *Class) Decode(r *Codec) error {
 		r.ReadData(&o.NDValueSize)
 		r.DecodeWithLength32(func(r *Codec) error {
 			r.Begin("derivation")
-			for i := 0; r.Len() > 0; i++ {
+			for i := 0; r.Len() > 0 && r.Err() == nil; i++ {
 				o.Derivation = append(o.Derivation, "")
 				r.ReadData(&o.Derivation[i])
 				l := uint32(0)
@@ -618,13 +631,19 @@ func (o *Class) Decode(r *Codec) error {
 		pSz := uint32(0)
 		r.ReadData(&pSz)
 
+		if r.Err() != nil || !r.has(pSz) || !r.has(pSz*8) {
+			return r.Err()
+		}
+
 		// skip over propery lookup table.
-		pB := make([]byte, pSz*8)
-		r.ReadData(pB)
+		pB := r.buf.Next(int(pSz * 8))
+
+		if !r.has(o.NDValueSize) {
+			return r.Err()
+		}
 
 		// skip over nd_value_table.
-		ndB := make([]byte, o.NDValueSize)
-		r.ReadData(ndB)
+		ndB := r.buf.Next(int(o.NDValueSize))
 
 		// read class heap.
 		r.ReadHeap()
@@ -659,15 +678,14 @@ func (o *Class) Decode(r *Codec) error {
 				}
 			}
 
-			vT := make([]byte, r.Len())
-			r.ReadData(vT)
+			vT := r.buf.Next(r.Len())
 
 			for i := range o.Properties {
 				// for a specific property, the value here is relevant only
 				// if the corresponding NDTable bits for that property are both
 				// not set, that is, 0.
 				if !o.Properties[i].Nullable && !o.Properties[i].InheritDefault {
-					r.DecodeWithBytes(vT[o.Properties[i].Offset:], &o.Properties[i].Value)
+					r.DecodeWithBytes(r.from(vT, o.Properties[i].Offset), &o.Properties[i].Value)
 				}
 			}
 

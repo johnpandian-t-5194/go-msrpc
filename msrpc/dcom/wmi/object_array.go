@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package wmi
 
 import (
@@ -167,10 +169,13 @@ func (o *ObjectArray) DecodeWithClasses(r *wmio.Codec, classes map[string]*wmio.
 
 		var err error
 
+		// part is what the sizes of the object say, never more than there is.
+		part := func() []byte { return r.Bytes()[:min(uint64(po.SizeOfData2), uint64(r.Len()))] }
+
 		switch po.ObjectType {
 		case ObjectTypeClass:
 
-			if po.Object, err = wmio.UnmarshalWithClass(r.Bytes()[:po.SizeOfData2], wmio.Class{}); err != nil {
+			if po.Object, err = wmio.UnmarshalWithClass(part(), wmio.Class{}); err != nil {
 				return err
 			}
 
@@ -182,7 +187,7 @@ func (o *ObjectArray) DecodeWithClasses(r *wmio.Codec, classes map[string]*wmio.
 				return err
 			}
 
-			if po.Object, err = wmio.UnmarshalWithClass(r.Bytes()[:po.SizeOfData2], wmio.Class{}); err != nil {
+			if po.Object, err = wmio.UnmarshalWithClass(part(), wmio.Class{}); err != nil {
 				return err
 			}
 
@@ -205,7 +210,7 @@ func (o *ObjectArray) DecodeWithClasses(r *wmio.Codec, classes map[string]*wmio.
 				return fmt.Errorf("class name is empty")
 			}
 
-			if po.Object, err = wmio.UnmarshalWithClass(r.Bytes()[:po.SizeOfData2], cls); err != nil {
+			if po.Object, err = wmio.UnmarshalWithClass(part(), cls); err != nil {
 				return err
 			}
 
@@ -213,7 +218,7 @@ func (o *ObjectArray) DecodeWithClasses(r *wmio.Codec, classes map[string]*wmio.
 			return fmt.Errorf("unknown class type %d", po.ObjectType)
 		}
 
-		o.Objects, r = append(o.Objects, &po), wmio.NewCodec(r.Bytes()[po.SizeOfData2:])
+		o.Objects, r = append(o.Objects, &po), wmio.NewCodec(r.Bytes()[len(part()):])
 	}
 
 	return r.Err()

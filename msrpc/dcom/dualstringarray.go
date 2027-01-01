@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package dcom
 
 import (
@@ -54,16 +56,16 @@ func (o *DualStringArray) GetSecurityBindings() []*SecurityBinding {
 
 	ret := []*SecurityBinding{}
 
-	for buf := o.StringArray[o.SecurityOffset:]; len(buf) > 2; {
+	for buf := o.StringArray[min(int(o.SecurityOffset), len(o.StringArray)):]; len(buf) > 2; {
 		i := 2
-		for buf[i] != 0x0000 && i < len(buf) {
+		for i < len(buf) && buf[i] != 0x0000 {
 			i++
 		}
 		ret, buf = append(ret, &SecurityBinding{
 			AuthnType:     buf[0],
 			AuthzService:  buf[1],
 			PrincipalName: string(utf16.Decode(buf[2:i])),
-		}), buf[i+1:]
+		}), buf[min(i+1, len(buf)):]
 	}
 
 	return ret
@@ -107,15 +109,15 @@ func (o *DualStringArray) GetStringBindings() []*StringBinding {
 
 	ret := []*StringBinding{}
 
-	for buf := o.StringArray[:o.SecurityOffset]; len(buf) > 1; {
+	for buf := o.StringArray[:min(int(o.SecurityOffset), len(o.StringArray))]; len(buf) > 1; {
 		i := 1
-		for buf[i] != 0x0000 && i < len(buf) {
+		for i < len(buf) && buf[i] != 0x0000 {
 			i++
 		}
 		ret, buf = append(ret, &StringBinding{
 			TowerID:     buf[0],
 			NetworkAddr: string(utf16.Decode(buf[1:i])),
-		}), buf[i+1:]
+		}), buf[min(i+1, len(buf)):]
 	}
 
 	return ret

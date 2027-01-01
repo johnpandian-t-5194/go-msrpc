@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package dcerpc
 
 // header.go contains the connection-oriented common
@@ -6,9 +8,9 @@ package dcerpc
 import (
 	"context"
 
+	"github.com/oiweiwei/go-msrpc/internal/zerolog"
 	"github.com/oiweiwei/go-msrpc/midl/uuid"
 	"github.com/oiweiwei/go-msrpc/ndr"
-	"github.com/rs/zerolog"
 )
 
 // The common header size.

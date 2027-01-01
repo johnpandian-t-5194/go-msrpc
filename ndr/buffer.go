@@ -1,12 +1,11 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package ndr
 
 import (
 	"encoding/binary"
 	"io"
-	go_math "math"
 	"sync"
-
-	"github.com/oiweiwei/go-math"
 )
 
 // ChunkedBuffer interface is aimed to provide an interface
@@ -29,7 +28,7 @@ type ChunkedBuffer interface {
 	Order() binary.ByteOrder
 	// Float function must return the floating-point format for
 	// the chunk.
-	Float() math.FloatFormat
+	Float() FloatFormat
 	// Bytes function must return the bytes in the current chunk.
 	Bytes() []byte
 }
@@ -140,7 +139,7 @@ func (b *buffer) Read(p []byte) (int, error) {
 func (b *buffer) Order() binary.ByteOrder { return b.chk.Order() }
 
 // Float function return the floating-point format for the buffer chunk.
-func (b *buffer) Float() math.FloatFormat { return b.chk.Float() }
+func (b *buffer) Float() FloatFormat { return b.chk.Float() }
 
 // Bytes function returns the bytes written to the current
 // chunk.
@@ -203,7 +202,7 @@ func (c *chunk) Read(p []byte) (int, error) {
 func (c *chunk) Order() binary.ByteOrder { return c.drep.ByteOrder() }
 
 // Float function return the floating-point format for the buffer chunk.
-func (c *chunk) Float() math.FloatFormat { return c.drep.FloatFormat() }
+func (c *chunk) Float() FloatFormat { return c.drep.FloatFormat() }
 
 // Bytes function returns the bytes written/not-yet-read for the
 // chunk.
@@ -350,13 +349,13 @@ func (c *WaitChunk) Order() binary.ByteOrder {
 }
 
 // Float function return the floating-point format for the buffer chunk.
-func (c *WaitChunk) Float() math.FloatFormat {
+func (c *WaitChunk) Float() FloatFormat {
 
 	var ok bool
 
 	if c.bAndFormat == nil {
 		if c.bAndFormat, ok = <-c.in; !ok {
-			return math.IEEE
+			return ieee{}
 		}
 	}
 
@@ -393,11 +392,14 @@ func (c *WaitChunk) Len() int {
 	}
 
 	if c.bAndFormat.maxLen > 0 {
-		return c.bAndFormat.maxLen
+		return min(c.bAndFormat.maxLen, MostBytes)
 	}
 
-	return go_math.MaxInt
+	return MostBytes
 }
+
+// MostBytes is the longest answer that is decoded. The hint of the server is only a number it wrote, and arrays are made by it.
+const MostBytes = 4 << 20
 
 // EOF function indicates whether the WaitChunk is completed.
 func (c *WaitChunk) EOF() bool { panic("wait_chunk: eof not supported") }

@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package ntlm
 
 import (
@@ -76,30 +78,10 @@ func (a *Authentifier) Negotiate(ctx context.Context) ([]byte, error) {
 
 	a.Reset()
 
+	// the first message names neither the domain nor the workstation.
 	nm := &NegotiateMessage{
 		Negotiate: a.Config.Negotiate(),
 		Version:   a.Config.Version,
-	}
-
-	if a.Config.Credential != nil {
-		nm.DomainName = a.Config.Credential.DomainName()
-		nm.Workstation = a.Config.Credential.Workstation()
-	}
-
-	if nm.Negotiate.IsSet(NegotiateVersion) {
-		if nm.Version.IsZero() {
-			nm.Version = DefaultVersion
-		}
-		// clear domain/workstation if version is set.
-		nm.DomainName = ""
-		nm.Workstation = ""
-	}
-
-	if nm.DomainName != "" {
-		nm.Negotiate = nm.Negotiate.Set(NegotiateOEMDomainSupplied)
-	}
-	if nm.Workstation != "" {
-		nm.Negotiate = nm.Negotiate.Set(NegotiateOEMWorkstationSupplied)
 	}
 
 	b, err := nm.Marshal(ctx)
@@ -153,8 +135,15 @@ func (a *Authentifier) Authenticate(ctx context.Context, b []byte) ([]byte, erro
 	// append challenge message to buffer.
 	a.mic.Write(b)
 
+	negotiate := cm.Negotiate
+	if a.Config.Version.IsZero() {
+		// the server sets the mark also when the first message had none.
+		negotiate = negotiate.Unset(NegotiateVersion)
+	}
+
 	am := &AuthenticateMessage{
-		Negotiate:           cm.Negotiate,
+		Negotiate:           negotiate,
+		Version:             a.Config.Version,
 		LMChallengeResponse: resp.LM,
 		NTChallengeResponse: resp.NT,
 		MIC:                 make([]byte, 16),

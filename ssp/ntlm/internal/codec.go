@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package internal
 
 import (
@@ -6,11 +8,35 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-
-	"github.com/oiweiwei/go-oem"
 )
 
-type StringCodec = oem.Encoding
+// StringCodec turns the texts of a message into bytes and back.
+type StringCodec interface {
+	Encode(string) ([]byte, error)
+	Decode([]byte) (string, error)
+}
+
+// oneByte has one byte for each letter; only messages without NegotiateUnicode use it.
+type oneByte struct{}
+
+func (oneByte) Encode(s string) ([]byte, error) {
+	b := make([]byte, 0, len(s))
+	for _, r := range s {
+		if r > 0x7f {
+			return nil, fmt.Errorf("a letter that is not ASCII in a message without Unicode")
+		}
+		b = append(b, byte(r))
+	}
+	return b, nil
+}
+
+func (oneByte) Decode(b []byte) (string, error) {
+	r := make([]rune, len(b))
+	for i := range b {
+		r[i] = rune(b[i])
+	}
+	return string(r), nil
+}
 
 // CodecValue implements the marshaling/unmarshaling methods.
 type CodecValue interface {
@@ -57,7 +83,7 @@ type Codec interface {
 // NewCodec function creates the new coder/decoder.
 func NewCodec(ctx context.Context, buf []byte) Codec {
 	return &codec{
-		stringCodec: oem.FromContext(ctx),
+		stringCodec: oneByte{},
 		h:           bytes.NewBuffer(buf),
 		p:           bytes.NewBuffer(nil),
 		buf:         buf,

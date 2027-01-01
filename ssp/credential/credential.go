@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package credential
 
 import "strings"
@@ -25,7 +27,7 @@ func parseUser(un string, opts ...Option) userCred {
 // the domain name, user name, and workstation.
 func parseDomainUserWorkstation(un string, opts ...Option) (string, string, string) {
 
-	wkst, dn := "", ""
+	wkst, dn, whole := "", "", false
 
 	for _, opt := range opts {
 		switch v := opt.(type) {
@@ -33,7 +35,13 @@ func parseDomainUserWorkstation(un string, opts ...Option) (string, string, stri
 			wkst = string(v)
 		case domainOpt:
 			dn = string(v)
+		case wholeName:
+			whole = true
 		}
+	}
+
+	if whole {
+		return dn, un, wkst
 	}
 
 	// down-level logon name.
@@ -93,19 +101,4 @@ func NewFromString(s string, opts ...Option) Password {
 		return NewFromPassword(ss[0], ss[1], opts...)
 	}
 	return NewFromPassword(s, "", append(opts, AllowEmptyPassword())...)
-}
-
-func V8ToV9(cred Credential) Credential {
-
-	if cred, ok := (any)(cred).(KeytabV8); ok {
-		return NewFromKeytabV8(cred.UserName(), cred.Keytab(),
-			Workstation(cred.Workstation()), Domain(cred.DomainName()))
-	}
-
-	if cred, ok := (any)(cred).(CCacheV8); ok {
-		return NewFromCCacheV8(cred.UserName(), cred.CCache(),
-			Workstation(cred.Workstation()), Domain(cred.DomainName()))
-	}
-
-	return cred
 }

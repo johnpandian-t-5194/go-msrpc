@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package ntlm
 
 import (
@@ -8,57 +10,7 @@ import (
 	"github.com/oiweiwei/go-msrpc/ssp/credential"
 )
 
-const (
-	NTLMv1 = 1
-	NTLMv2 = 2
-)
-
-// The authentication level.
-type AuthLevel int
-
-const (
-	// Client devices use LM and NTLM authentication, and they
-	// never use NTLMv2 session security.
-	LMv1AndNTLMv1 AuthLevel = iota
-	// Client devices use LM and NTLM authentication, and they use
-	// NTLMv2 session security if the server supports it.
-	LMv1AndNTLMv1WithESS
-	// Client devices use NTLMv1 authentication, and they use NTLMv2
-	// session security if the server supports it.
-	NTLMv1WithESS
-	// Client devices use NTLMv2 authentication, and they use NTLMv2
-	// session security if the server supports it.
-	NTLMv2WithESS
-)
-
-// NewConfigFromAuthLevel function returns new configuration for the
-// NTLM based on the authentication levels.
-func NewConfigFromAuthLevel(lvl AuthLevel) *Config {
-
-	switch lvl {
-	case LMv1AndNTLMv1:
-		return &Config{
-			NTLMVersion: NTLMv1,
-			NoESS:       true,
-		}
-	case LMv1AndNTLMv1WithESS:
-		return &Config{
-			NTLMVersion:       NTLMv1,
-			ClientConfigFlags: NegotiateExtendedSessionSecurity,
-		}
-	case NTLMv1WithESS:
-		return &Config{
-			NTLMVersion:       NTLMv1,
-			NoLMResponse:      true,
-			ClientConfigFlags: NegotiateExtendedSessionSecurity,
-		}
-	default:
-		return &Config{
-			NTLMVersion:       NTLMv2,
-			ClientConfigFlags: NegotiateExtendedSessionSecurity,
-		}
-	}
-}
+const NTLMv2 = 2
 
 // NewConfig function returns the configuration for the NTLM SSP.
 func NewConfig() *Config {
@@ -192,10 +144,6 @@ func GetCredentialNTHash(cred any) ([]byte, bool) {
 }
 
 func (c *Config) NewNTLMVersion(ctx context.Context, cfg *Config, sess *SecurityParameters) NTLMVersion {
-	switch c.NTLMVersion {
-	case 1:
-		return &V1{cfg, sess}
-	}
 	return &V2{cfg, sess}
 }
 
@@ -207,6 +155,8 @@ func (c *Config) clone() *Config {
 var (
 	// ErrIntegrityNotAvailable
 	ErrIntegrityNotAvailable = errors.New("integrity, replay_detection, or sequencing were requested but not available")
+	// ErrExtendedSessionSecurityNotAvailable is a server that leaves the messages without a signing key.
+	ErrExtendedSessionSecurityNotAvailable = errors.New("extended session security was requested but not available")
 	// ErrConfidentialityNotAvailable
 	ErrConfidentialityNotAvailable = errors.New("confidentiality was requested but not available")
 	// Err128BitEncryptionNotAvailable
@@ -218,6 +168,10 @@ func (c *Config) Verify(f Flag) error {
 
 	if c.Integrity && !f.IsSet(NegotiateSign) {
 		return ErrIntegrityNotAvailable
+	}
+
+	if c.Integrity && !c.NoESS && !f.IsSet(NegotiateExtendedSessionSecurity) {
+		return ErrExtendedSessionSecurityNotAvailable
 	}
 
 	if c.Confidentiality && !f.IsSet(NegotiateSeal) {

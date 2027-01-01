@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package crypto
 
 import (
@@ -6,12 +8,14 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash"
 
 	"github.com/oiweiwei/go-msrpc/ssp/crypto"
 	"github.com/oiweiwei/gokrb5.fork/v9/crypto/common"
 	"github.com/oiweiwei/gokrb5.fork/v9/crypto/etype"
+	"github.com/oiweiwei/gokrb5.fork/v9/iana/etypeID"
 	"github.com/oiweiwei/gokrb5.fork/v9/iana/keyusage"
 )
 
@@ -21,10 +25,37 @@ var (
 	CFXFlagAcceptorSubKey = uint8(0x04)
 )
 
+// The parts of an inbound token that are not those of the next message of the other side (RFC 4121, sections 4.2.2, 4.2.4 and 4.2.6).
+var (
+	ErrToken    = errors.New("the header of the token is not that of an encrypted message")
+	ErrSender   = errors.New("the token is not from the other side")
+	ErrSequence = errors.New("the sequence number of the token is not the expected one")
+	ErrHeader   = errors.New("the header of the token is not the encrypted one")
+)
+
 // AESCTSHMACSHA1 represents the integrity/confidentiality routines
-// for the aes128-cts-hmac-sha1 and aes256-cts-hmac-sha1.
+// for the aes128-cts-hmac-sha1 and aes256-cts-hmac-sha1, and for
+// the aes128-cts-hmac-sha256 and aes256-cts-hmac-sha384 (RFC 8009).
 type AESCTSHMACSHA1 struct {
 	setting CipherSetting
+}
+
+// signsEncrypted is true for the types that sign what is encrypted (RFC 8009), not what it was before.
+func (c *AESCTSHMACSHA1) signsEncrypted() bool {
+	switch c.setting.Type.GetETypeID() {
+	case etypeID.AES128_CTS_HMAC_SHA256_128, etypeID.AES256_CTS_HMAC_SHA384_192:
+		return true
+	}
+	return false
+}
+
+func (c *AESCTSHMACSHA1) checksumSize() int {
+	return c.setting.Type.GetHMACBitLength() / 8
+}
+
+// rrc is the rotation of an encrypted token: the encrypted header and the checksum.
+func (c *AESCTSHMACSHA1) rrc() int {
+	return HeaderSize + c.checksumSize()
 }
 
 func NewAESCipher(ctx context.Context, setting CipherSetting) (Cipher, error) {
@@ -67,8 +98,8 @@ func (c *AESCTSHMACSHA1) flags() uint8 {
 }
 
 const (
-	EC  = 16
-	RRC = 28
+	EC         = 16
+	HeaderSize = 16
 )
 
 func (c *AESCTSHMACSHA1) DeriveEncryptionKey() ([]byte, error) {
@@ -132,8 +163,10 @@ func (c *AESCTSHMACSHA1) wrap(ctx context.Context, seqNum uint64, forSign, forSe
 		return nil, fmt.Errorf("make integrity hash: %w", err)
 	}
 
-	if err := crypto.WriteHash(iH, confounder, forSign, ecB, hdr); err != nil {
-		return nil, fmt.Errorf("write hash: %w", err)
+	if !c.signsEncrypted() {
+		if err := crypto.WriteHash(iH, confounder, forSign, ecB, hdr); err != nil {
+			return nil, fmt.Errorf("write hash: %w", err)
+		}
 	}
 
 	key, err := c.DeriveEncryptionKey()
@@ -150,9 +183,20 @@ func (c *AESCTSHMACSHA1) wrap(ctx context.Context, seqNum uint64, forSign, forSe
 		return nil, fmt.Errorf("encrypt data: %w", err)
 	}
 
-	b = Rotate(iH.Sum(b), ec+RRC)
+	if c.signsEncrypted() {
+		// { confounder | E"data" | ec | E"header" }, the data in the place where it is signed.
+		first, rest := b[:len(confounder)], b[len(confounder):]
+		for i := range forSeal {
+			rest = rest[copy(forSeal[i], rest):]
+		}
+		if err := crypto.WriteHash(iH, make([]byte, len(confounder)), first, forSign, rest); err != nil {
+			return nil, fmt.Errorf("write hash: %w", err)
+		}
+	}
 
-	sgn := make([]byte, ec+RRC+len(confounder))
+	b = Rotate(iH.Sum(b), ec+c.rrc())
+
+	sgn := make([]byte, ec+c.rrc()+len(confounder))
 	b = b[copy(sgn, b):]
 
 	for i := range forSeal {
@@ -160,7 +204,7 @@ func (c *AESCTSHMACSHA1) wrap(ctx context.Context, seqNum uint64, forSign, forSe
 	}
 
 	// set rrc value.
-	binary.BigEndian.PutUint16(hdr[6:8], RRC)
+	binary.BigEndian.PutUint16(hdr[6:8], uint16(c.rrc()))
 
 	return append(hdr, sgn...), nil
 }
@@ -208,14 +252,42 @@ func (c *AESCTSHMACSHA1) ParseSignature(ctx context.Context, payload []byte) ([]
 
 }
 
+// checkHeader compares the open header of a token with that of the next message.
+func (c *AESCTSHMACSHA1) checkHeader(ctx context.Context, seqNum uint64, hdr []byte) error {
+	want := c.WrapHeader(ctx, seqNum)
+	switch other := hdr[2] ^ want[2]; {
+	case !bytes.Equal(hdr[:2], want[:2]) || hdr[3] != want[3] || other&(CFXFlagSealed|CFXFlagAcceptorSubKey) != 0:
+		return ErrToken
+	case other&CFXFlagSendByAcceptor != 0:
+		return ErrSender
+	case !bytes.Equal(hdr[8:], want[8:]) && !(c.setting.NotCounted && binary.BigEndian.Uint64(hdr[8:]) == 0):
+		return ErrSequence
+	}
+	return nil
+}
+
 func (c *AESCTSHMACSHA1) unwrapEx(ctx context.Context, seqNum uint64, forSign, forSeal [][]byte, sgn []byte) (bool, error) {
 
+	confSize, cksumSize := c.setting.Type.GetConfounderByteSize(), c.checksumSize()
+
+	if len(sgn) < HeaderSize+confSize {
+		return false, fmt.Errorf("invalid signature size: %d < %d", len(sgn), HeaderSize+confSize)
+	}
+
 	// buffer for decryption.
-	eB, hdr := bytes.NewBuffer(nil), sgn[:16]
+	eB, hdr := bytes.NewBuffer(nil), sgn[:HeaderSize]
+
+	if err := c.checkHeader(ctx, seqNum, hdr); err != nil {
+		return false, err
+	}
 
 	rrc, ec := int(binary.BigEndian.Uint16(hdr[6:])), int(binary.BigEndian.Uint16(hdr[4:]))
 
-	sgnSize := ec + rrc + len(hdr) + c.setting.Type.GetConfounderByteSize()
+	if rrc != c.rrc() {
+		return false, fmt.Errorf("invalid rotation: %d != %d", rrc, c.rrc())
+	}
+
+	sgnSize := ec + rrc + HeaderSize + confSize
 
 	if len(sgn) < sgnSize {
 		return false, fmt.Errorf("invalid signature size: %d < %d", len(sgn), sgnSize)
@@ -223,20 +295,28 @@ func (c *AESCTSHMACSHA1) unwrapEx(ctx context.Context, seqNum uint64, forSign, f
 
 	// write { ec | E"header" | confounder }
 	// write { E"data" }
-	if err := crypto.WriteHash(eB, sgn[16:sgnSize], forSeal); err != nil {
+	if err := crypto.WriteHash(eB, sgn[HeaderSize:sgnSize], forSeal); err != nil {
 		return false, fmt.Errorf("write encryption buffers: %w", err)
 	}
 
-	binary.BigEndian.PutUint16(hdr[6:8], uint16(0))
-
-	// rotate { ec | E"header" | confounder | E"data" | mic } ->
+	// rotate { ec | E"header" | mic | confounder | E"data" } ->
 	//        { confounder | E"data" | ec | E"header" | mic }
 	b := Rotate(eB.Bytes(), -(rrc + ec))
 
-	cksumSize := c.setting.Type.GetHMACBitLength() / 8
-
 	// trim mic.
 	b, cksum := b[:len(b)-cksumSize], b[len(b)-cksumSize:]
+
+	iH, err := c.IntegrityHash()
+	if err != nil {
+		return false, fmt.Errorf("make integrity hash: %w", err)
+	}
+
+	if c.signsEncrypted() {
+		// the data is still encrypted in its place.
+		if err := crypto.WriteHash(iH, make([]byte, confSize), b[:confSize], forSign, b[len(b)-ec-HeaderSize:]); err != nil {
+			return false, fmt.Errorf("write hash: %w", err)
+		}
+	}
 
 	key, err := c.DeriveEncryptionKey()
 	if err != nil {
@@ -248,24 +328,30 @@ func (c *AESCTSHMACSHA1) unwrapEx(ctx context.Context, seqNum uint64, forSign, f
 		return false, fmt.Errorf("decrypt data: %w", err)
 	}
 
-	iH, err := c.IntegrityHash()
-	if err != nil {
-		return false, fmt.Errorf("make integrity hash: %w", err)
-	}
-
-	confounder := make([]byte, c.setting.Type.GetConfounderByteSize())
+	confounder := make([]byte, confSize)
 	b = b[copy(confounder, b):]
 	for i := range forSeal {
 		// decrypt the encrypred data.
 		b = b[copy(forSeal[i], b):]
 	}
 
-	// write confounder, signing data, and remaining of the header.
-	if err := crypto.WriteHash(iH, confounder, forSign, b); err != nil {
-		return false, fmt.Errorf("write hash: %w", err)
+	if !c.signsEncrypted() {
+		// write confounder, signing data, and remaining of the header.
+		if err := crypto.WriteHash(iH, confounder, forSign, b); err != nil {
+			return false, fmt.Errorf("write hash: %w", err)
+		}
 	}
 
-	return bytes.Equal(iH.Sum(nil), cksum), nil
+	if !hmac.Equal(iH.Sum(nil), cksum) {
+		return false, nil
+	}
+
+	// the encrypted header is the open one, but for the rotation, which the checksum has proven.
+	if inner := b[ec:]; !bytes.Equal(inner[:6], hdr[:6]) || !bytes.Equal(inner[8:], hdr[8:]) {
+		return false, ErrHeader
+	}
+
+	return true, nil
 }
 
 func (c *AESCTSHMACSHA1) MakeSignature(ctx context.Context, seqNum uint64, forSgn [][]byte) ([]byte, error) {
@@ -294,7 +380,7 @@ func (c *AESCTSHMACSHA1) makeSignature(ctx context.Context, seqNum uint64, forSg
 }
 
 func (c *AESCTSHMACSHA1) Size(ctx context.Context, conf bool) int {
-	sz := (16 /* hdr */ + 12 /* cksum */)
+	sz := HeaderSize + c.checksumSize()
 	if conf {
 		sz += (16 /* confounder */ + 16 /* E"header" */ + 16 /* ec */)
 	}
@@ -331,6 +417,15 @@ func (c *AESCTSHMACSHA1) MICHeader(ctx context.Context, seqNum uint64) []byte {
 	// sequence_number.
 	binary.BigEndian.PutUint64(hdr[8:], uint64(seqNum))
 	return hdr
+}
+
+// VerifySignature compares a signature with that of the next message.
+func (c *AESCTSHMACSHA1) VerifySignature(ctx context.Context, seqNum uint64, forSgn [][]byte, sgn []byte) (bool, error) {
+	want, err := c.makeSignature(ctx, seqNum, forSgn)
+	if err != nil {
+		return false, fmt.Errorf("aes-cts-hmac-sha1: verify signature: %w", err)
+	}
+	return hmac.Equal(want, sgn), nil
 }
 
 type SizedHash struct {

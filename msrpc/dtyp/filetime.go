@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package dtyp
 
 import (
@@ -30,9 +32,7 @@ func (ft *Filetime) AsTime() time.Time {
 	nsec := (int64(ft.HighDateTime) << 32) + int64(ft.LowDateTime)
 	// change starting time to the Epoch (00:00:00 UTC, January 1, 1970)
 	nsec -= 116444736000000000
-	// convert into nanoseconds
-	// nsec *= 100
-	return time.Unix(nsec/10000000, nsec%10000000).UTC()
+	return time.Unix(nsec/10000000, nsec%10000000*100).UTC()
 }
 
 func (ft *Filetime) DecodeBinary(b []byte) error {

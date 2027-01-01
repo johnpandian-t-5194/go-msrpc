@@ -1,9 +1,9 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package ndr
 
 import (
 	"encoding/binary"
-
-	"github.com/oiweiwei/go-math"
 )
 
 // The NDR data representation.
@@ -26,17 +26,10 @@ func (d DataRepresentation) ByteOrder() binary.ByteOrder {
 
 // FloatFormat function returns the floating-point format for
 // the data representation.
-func (d DataRepresentation) FloatFormat() math.FloatFormat {
-	switch (uint32)(d) & FloatingPointMask {
-	case FloatingPointVAX:
-		return math.Vax
-	case FloatingPointCray:
-		return math.Cray
-	case FloatingPointIBM:
-		return math.IBMHex
-	}
-	return math.IEEE
-}
+func (d DataRepresentation) FloatFormat() FloatFormat { return ieee{} }
+
+// IsIEEE tells whether the floating-point format is the one that is read.
+func (d DataRepresentation) IsIEEE() bool { return (uint32)(d)&FloatingPointMask == FloatingPointIEEE }
 
 var (
 	// IEEE floating point representation.

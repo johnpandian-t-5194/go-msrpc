@@ -1,12 +1,14 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package dcerpc
 
 import (
 	"context"
 
 	"github.com/oiweiwei/go-msrpc/dcerpc/errors"
+	"github.com/oiweiwei/go-msrpc/internal/zerolog"
 	"github.com/oiweiwei/go-msrpc/midl/uuid"
 	"github.com/oiweiwei/go-msrpc/ssp/gssapi"
-	"github.com/rs/zerolog"
 )
 
 // Option represents the common interface for DCE/RPC options.
@@ -405,17 +407,6 @@ func WithSecurtyProvider(typ AuthType) SecurityOption {
 func WithTargetName(n string) SecurityOption {
 	return SecurityOption(func(ctx *Security) {
 		ctx.TargetName = n
-	})
-}
-
-// WithLogger option sets the debug logger.
-//
-// Specify this option to turn on the debug logging for the DCE/RPC connection:
-//
-//	conn, err := dcerpc.Dial(ctx, "contoso.net", dcerpc.WithLogger(zerolog.New(os.Stderr)))
-func WithLogger(logger zerolog.Logger) BindOption {
-	return BindOption(func(o *option) {
-		o.Logger = logger
 	})
 }
 

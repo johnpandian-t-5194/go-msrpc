@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package dcerpc
 
 // security.go contains the definitions and implementation
@@ -233,8 +235,6 @@ func MechanismToAuthType(mech gssapi.OID) AuthType {
 		return AuthTypeKerberos
 	case mech.Equal(ssp.MechanismTypeSPNEGO):
 		return AuthTypeGSSNegotiate
-	case mech.Equal(ssp.MechanismTypeNetlogon):
-		return AuthTypeNetLogon
 	case mech.Equal(ssp.MechanismTypeNTLM):
 		return AuthTypeWinNT
 	}
@@ -565,8 +565,6 @@ func (cc *Security) options(mask ...SecurityMask) []gssapi.Option {
 		opts = append(opts, gssapi.WithMechanismType(ssp.MechanismTypeKRB5))
 	case AuthTypeGSSNegotiate:
 		opts = append(opts, gssapi.WithMechanismType(ssp.MechanismTypeSPNEGO))
-	case AuthTypeNetLogon:
-		opts = append(opts, gssapi.WithMechanismType(ssp.MechanismTypeNetlogon))
 	case AuthTypeDefault:
 		opts = append(opts, gssapi.WithMechanismType(ssp.MechanismTypeDefault(cc.ctx)))
 	}

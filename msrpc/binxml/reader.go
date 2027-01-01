@@ -1,9 +1,12 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package binxml
 
 import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"reflect"
 	"strings"
 
@@ -17,17 +20,23 @@ var (
 type Reader struct {
 	binary.ByteOrder
 	r   *bytes.Reader
+	b   []byte
 	sz  int
 	err error
 	ctx []string
+	// depth is how many parts this one stands in.
+	depth int
 }
 
+// mostDepth ends an event whose parts stand in each other without end.
+const mostDepth = 256
+
 func NewReader(b []byte) *Reader {
-	return &Reader{binary.LittleEndian, bytes.NewReader(b), len(b), nil, nil}
+	return &Reader{ByteOrder: binary.LittleEndian, r: bytes.NewReader(b), b: b, sz: len(b)}
 }
 
 func (r *Reader) cloneWithBytes(b []byte) *Reader {
-	return &Reader{r.ByteOrder, bytes.NewReader(b), len(b), r.err, r.ctx}
+	return &Reader{r.ByteOrder, bytes.NewReader(b), b, len(b), r.err, r.ctx, r.depth + 1}
 }
 
 func (r *Reader) Begin(ctx string) { r.ctx = append(r.ctx, ctx) }
@@ -35,6 +44,24 @@ func (r *Reader) Begin(ctx string) { r.ctx = append(r.ctx, ctx) }
 func (r *Reader) Done() error {
 	r.ctx = r.ctx[:len(r.ctx)-1]
 	return r.err
+}
+
+// has tells whether n items of size bytes can still come; no memory is taken for a number that the data cannot hold.
+func (r *Reader) has(n uint32, size int) bool {
+	if r.err == nil && uint64(n)*uint64(size) > uint64(r.r.Len()) {
+		r.WithErrf("%d items of %d bytes with %d bytes left", n, size, r.r.Len())
+	}
+	return r.err == nil
+}
+
+// take is the next n bytes without a copy.
+func (r *Reader) take(n uint32) []byte {
+	if !r.has(n, 1) {
+		return nil
+	}
+	at := len(r.b) - r.r.Len()
+	r.r.Seek(int64(n), io.SeekCurrent)
+	return r.b[at : at+int(n)]
 }
 
 func (r *Reader) SetSize(sz *uint32) {
@@ -89,12 +116,18 @@ func (r *Reader) ReadWithLen(f interface{}, excludeSize ...excludeSize) error {
 	if len(excludeSize) > 0 && l >= 4 {
 		l -= 4
 	}
-	b := make([]byte, l)
-	r.Read(b)
+	b := r.take(l)
+	if r.err != nil {
+		return r.err
+	}
 	return r.ReadWithBytes(b, f)
 }
 
 func (r *Reader) ReadWithBytes(b []byte, f interface{}) error {
+
+	if r.depth >= mostDepth {
+		return r.WithErrf("more than %d parts in each other", mostDepth)
+	}
 
 	rr := r.cloneWithBytes(b)
 
@@ -118,12 +151,20 @@ func (r *Reader) ReadWithBytes(b []byte, f interface{}) error {
 	return nil
 }
 
+// placed is an error that names its place in the event.
+type placed struct{ error }
+
 func (r *Reader) WithErr(err ...error) error {
 	if r.err != nil {
 		return r.err
 	}
 	if len(err) > 0 && err[0] != nil {
-		r.err = fmt.Errorf("%s: %v", strings.Join(r.ctx, "."), err[0])
+		if _, ok := err[0].(placed); ok {
+			// a part inside this one has named the place already.
+			r.err = err[0]
+			return r.err
+		}
+		r.err = placed{fmt.Errorf("%s: %v", strings.Join(r.ctx, "."), err[0])}
 	}
 	return r.err
 }

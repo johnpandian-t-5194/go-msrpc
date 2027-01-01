@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package binxml
 
 import (
@@ -66,9 +68,15 @@ const (
 	BinXML     = 0x21
 )
 
-func (o *Value) DecodeValue(b []byte) error {
+// widths is the size of one item, where a value holds items of one size.
+var widths = map[uint8]int{Int16: 2, Uint16: 2, Int32: 4, Uint32: 4, Int64: 8, Uint64: 8, Float32: 4, Float64: 8, GUID: 16, FileTime: 8, SysTime: 16, HexInt32: 4, HexInt64: 8}
+
+func (o *Value) DecodeValue(b []byte) error { return o.decodeValue(b, 0) }
+
+func (o *Value) decodeValue(b []byte, depth int) error {
 
 	r := NewReader(nil)
+	r.depth = depth
 
 	r.Begin(fmt.Sprintf("value_%d", o.Type))
 
@@ -76,6 +84,10 @@ func (o *Value) DecodeValue(b []byte) error {
 
 	if len(b) == 0 {
 		return nil
+	}
+
+	if w := widths[o.Type]; w > 0 && len(b)%w != 0 || o.Type == String && o.IsArray && len(b)%2 != 0 {
+		return r.WithErrf("a value of %d bytes", len(b))
 	}
 
 	switch o.Type {
@@ -162,19 +174,15 @@ func (o *Value) DecodeValue(b []byte) error {
 			o.push(uuid)
 		}
 	case SizeT:
-		panic("size_t is not supported")
-		/*
-			switch SizeTSize {
-			case 8:
-				for i := 0; i < len(b); i += 8 {
-					o.push(binary.LittleEndian.Uint64(b[i : i+8]))
-				}
-			case 4:
-				for i := 0; i < len(b); i += 4 {
-					o.push(binary.LittleEndian.Uint32(b[i : i+4]))
-				}
-			}
-		*/
+		// a single one has the width of the server's pointers, and nothing says it for an array.
+		switch {
+		case !o.IsArray && len(b) == 8:
+			o.push(fmt.Sprintf("0x%x", binary.LittleEndian.Uint64(b)))
+		case !o.IsArray && len(b) == 4:
+			o.push(fmt.Sprintf("0x%x", binary.LittleEndian.Uint32(b)))
+		default:
+			return r.WithErrf("a pointer of %d bytes", len(b))
+		}
 	case FileTime:
 		for i := 0; i < len(b); i += 8 {
 			t := &dtyp.Filetime{}
@@ -193,7 +201,10 @@ func (o *Value) DecodeValue(b []byte) error {
 			if err := sid.DecodeBinary(b); err != nil {
 				return err
 			}
-			b = b[8+sid.SubAuthorityCount*4:]
+			if 8+4*int(sid.SubAuthorityCount) > len(b) {
+				return r.WithErrf("a SID with %d parts in %d bytes", sid.SubAuthorityCount, len(b))
+			}
+			b = b[8+4*int(sid.SubAuthorityCount):]
 			o.push(sid)
 		}
 	case HexInt32:

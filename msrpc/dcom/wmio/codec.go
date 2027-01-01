@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package wmio
 
 // codec.go module contains the definitions and implementation
@@ -19,7 +21,7 @@ const NULLRef = uint32(0xFFFFFFFF)
 // NewCodec function returns the new encoder/decoder for the WMIO
 // objects.
 func NewCodec(b []byte) *Codec {
-	return &Codec{buf: bytes.NewBuffer(b), refs: &Heaps{}}
+	return &Codec{buf: bytes.NewBuffer(b), refs: &Heaps{most: 4<<10 + 32*len(b)}}
 }
 
 // The WMIO encoder/decoder.
@@ -32,7 +34,12 @@ type Codec struct {
 	buf *bytes.Buffer
 	// The set of references.
 	refs *Heaps
+	// depth is how many parts this one stands in.
+	depth int
 }
+
+// mostDepth ends an object whose parts stand in each other without end.
+const mostDepth = 256
 
 // Err.
 func (c *Codec) Err(err ...error) error {
@@ -57,7 +64,7 @@ func (c *Codec) Len() int {
 
 // clone.
 func (c *Codec) clone() *Codec {
-	return &Codec{err: c.err, ctx: c.ctx, buf: c.buf, refs: c.refs}
+	return &Codec{err: c.err, ctx: c.ctx, buf: c.buf, refs: c.refs, depth: c.depth}
 }
 
 // Bytes.
@@ -109,6 +116,10 @@ func (c *Codec) ReadRef(data any, debug ...string) error {
 		return nil
 	}
 
+	if c.refs.count++; c.refs.count > mostRefs {
+		return c.Errf("more than %d references in one object", mostRefs)
+	}
+
 	// add references to the heap references to be read later
 	// (once the heap will be available).
 	c.refs.Append(&HeapRef{ref, data, append(c.ctx, debug...)})
@@ -146,7 +157,11 @@ func (c *Codec) WriteRef(data any, debug ...string) error {
 // DecodeWithBytes function decodes the `data` within given
 // byte chunk `b`.
 func (c *Codec) DecodeWithBytes(b []byte, data any) error {
-	return c.Err(c.clone().withBytes(b).ReadData(data))
+	d := c.clone().withBytes(b)
+	if d.depth++; d.depth > mostDepth {
+		return c.Errf("more than %d parts in each other", mostDepth)
+	}
+	return c.Err(d.ReadData(data))
 }
 
 // DecodeWithSize32 function reads the sized chunk and decodes
@@ -161,10 +176,7 @@ func (c *Codec) DecodeWithSize32(sz uint32, data any) error {
 		return c.Errf("decode_with_size32: expected size is greater than actual: %d > %d", sz, c.buf.Len())
 	}
 
-	b := make([]byte, sz)
-	c.ReadData(b)
-
-	return c.DecodeWithBytes(b, data)
+	return c.DecodeWithBytes(c.buf.Next(int(sz)), data)
 }
 
 // EncodeBytesWithSize32 function writes the data and saves the captured
@@ -217,9 +229,11 @@ func (c *Codec) ReadHeap() error {
 	var hSz uint32
 	c.ReadData(&hSz)
 	hSz &= ^(uint32(1 << 31)) // invart left-most bit.
-	h := make([]byte, hSz)
-	c.ReadData(h)
-	c.refs.SetHeap(h)
+	if c.Err() != nil || !c.has(hSz) {
+		c.refs.SetHeap(nil)
+		return c.Err()
+	}
+	c.refs.SetHeap(c.buf.Next(int(hSz)))
 	return nil
 }
 
@@ -236,10 +250,40 @@ func (c *Codec) WriteHeap() error {
 func (c *Codec) DecodeHeap() error {
 	for len(c.refs.Head()) > 0 {
 		for _, ref := range c.refs.Truncate() {
-			c.DecodeWithBytes(c.refs.Heap()[ref.Offset:], ref.Value)
+			if c.Err() != nil {
+				return c.Err()
+			}
+			c.DecodeWithBytes(c.from(c.refs.Heap(), ref.Offset), ref.Value)
 		}
 	}
 	return nil
+}
+
+// take notes n bytes of memory. References may lead to one text many times, so the sum is bound to the size of the object.
+func (c *Codec) take(n int) bool {
+	if c.refs.taken += n; c.refs.taken > c.refs.most {
+		c.Errf("an object that takes more than %d bytes", c.refs.most)
+		return false
+	}
+	return true
+}
+
+// has tells whether n bytes are left; no memory is taken for a size that the data cannot hold.
+func (c *Codec) has(n uint32) bool {
+	if uint64(n) > uint64(c.buf.Len()) {
+		c.Errf("a size of %d with %d bytes left", n, c.buf.Len())
+		return false
+	}
+	return true
+}
+
+// from is the part of b that begins at an offset the server gave.
+func (c *Codec) from(b []byte, offset uint32) []byte {
+	if uint64(offset) > uint64(len(b)) {
+		c.Errf("an offset of %d in %d bytes", offset, len(b))
+		return nil
+	}
+	return b[offset:]
 }
 
 // Read.
@@ -271,7 +315,7 @@ func (c *Codec) ReadData(data any) error {
 		// qualifiers are special case.
 		return c.DecodeWithLength32(func(c *Codec) error {
 			c.Begin("qualifiers")
-			for c.Len() > 0 {
+			for c.Len() > 0 && c.Err() == nil && c.take(64) {
 				q := Qualifier{}
 				c.ReadData(&q)
 				*data = append(*data, &q)
@@ -285,14 +329,14 @@ func (c *Codec) ReadData(data any) error {
 		switch flags {
 		case 0x01: // unicode-string.
 			ret, buf := []uint16{}, uint16(0)
-			for c.Err(binary.Read(c.buf, binary.LittleEndian, &buf)) == nil && buf != 0 {
+			for c.Err(binary.Read(c.buf, binary.LittleEndian, &buf)) == nil && buf != 0 && c.take(2) {
 				ret = append(ret, buf)
 			}
 			*data = string(utf16.Decode(ret))
-		case 0x00: // ascii-string.
-			ret, buf := []byte{}, [1]byte{}
-			for c.Read(buf[:]) == nil && buf[0] != 0 {
-				ret = append(ret, buf[:]...)
+		case 0x00: // one byte a letter: UTF-16 without the upper byte, which is zero.
+			ret, buf := []rune{}, [1]byte{}
+			for c.Read(buf[:]) == nil && buf[0] != 0 && c.take(4) {
+				ret = append(ret, rune(buf[0]))
 			}
 			*data = string(ret)
 		default:
@@ -301,7 +345,7 @@ func (c *Codec) ReadData(data any) error {
 	default:
 		return c.Err(binary.Read(c.buf, binary.LittleEndian, data))
 	}
-	return nil
+	return c.Err()
 }
 
 // WriteDataOnHeap function is used to write reference and refered value

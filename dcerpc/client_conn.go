@@ -1,15 +1,18 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package dcerpc
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 
 	dcerpc_errors "github.com/oiweiwei/go-msrpc/dcerpc/errors"
 
+	"github.com/oiweiwei/go-msrpc/internal/zerolog"
 	"github.com/oiweiwei/go-msrpc/midl/uuid"
-	"github.com/rs/zerolog"
 )
 
 var (
@@ -225,11 +228,25 @@ func (c *clientConn) invoke(ctx context.Context, op Operation, opts ...CallOptio
 	bodyReader := c.BodyReader(ctx, op)
 	defer bodyReader.Close()
 
+	content := 0
 	for pkt.Body = bodyReader; !pkt.IsLastFrag(); {
 		// decode packet fragment.
 		if pkt, err = c.ReadPacket(ctx, call, pkt); err != nil {
 			return fmt.Errorf("response: %w", err)
 		}
+		if content += pkt.end - pkt.start; content > MostContent {
+			// nothing can be read behind an answer that did not end.
+			c.transport.Close(ctx)
+			return fmt.Errorf("response: %w", &TooLargeError{Limit: MostContent})
+		}
+	}
+
+	if !bodyReader.IsDone() {
+		// the answer ended before its content did.
+		if err = bodyReader.Fault(); err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return fmt.Errorf("response: %w", err)
 	}
 
 	c.logger.Debug().Uint32("call_id", call.ID()).Interface("out", op).Msg("operation output")
@@ -275,6 +292,10 @@ func (c *clientConn) Unwrap(ctx context.Context, hdr Header, raw []byte, call Ca
 
 	if pkt.end = int(pkt.Header.FragLength); pkt.Header.AuthLength != 0 {
 		pkt.end -= int(pkt.Header.AuthLength) + SecurityTrailerSize
+	}
+
+	if pkt.end < pkt.start {
+		return fmt.Errorf("the content ends at %d and begins at %d: %w", pkt.end, pkt.start, ErrLength)
 	}
 
 	if c.security.CanWrap(ctx, pkt) {
@@ -334,6 +355,11 @@ func (c *clientConn) ReadPacket(ctx context.Context, call Call, pkt *Packet) (*P
 
 	pkt, err := c.readPacket(ctx, call, pkt)
 	if err != nil {
+		var f *FaultError
+		if errors.As(err, &f) && f.Open {
+			// the call has ended, and the connection takes the next one.
+			return nil, err
+		}
 		if terr := c.transport.HasErr(); terr != nil {
 			err = terr
 		}
@@ -346,7 +372,10 @@ func (c *clientConn) ReadPacket(ctx context.Context, call Call, pkt *Packet) (*P
 }
 
 // readPacket.
-func (c *clientConn) readPacket(ctx context.Context, call Call, pkt *Packet) (*Packet, error) {
+func (c *clientConn) readPacket(ctx context.Context, call Call, pkt *Packet) (_ *Packet, err error) {
+
+	// the lengths in a packet are the server's, and they are used before the signature is checked.
+	defer guard("the reading of a packet", func(fault error) { err = fault })
 
 	ctx, cancel := context.WithTimeout(ctx, c.transport.settings.Timeout)
 	defer cancel()
@@ -357,6 +386,18 @@ func (c *clientConn) readPacket(ctx context.Context, call Call, pkt *Packet) (*P
 	}
 
 	c.logger.Debug().EmbedObject(hdr).Msg("reading packet")
+
+	// only a response has a signature that is checked, so no other packet holds content.
+	switch hdr.PacketType {
+	case PacketTypeResponse:
+	case PacketTypeFault:
+		call.Ready(ctx)
+		return nil, c.fault(ctx, hdr)
+	case PacketTypeShutdown:
+		return nil, ErrShutdown
+	default:
+		return nil, fmt.Errorf("unexpected packet: %s", hdr.PacketType)
+	}
 
 	if err := c.Unwrap(ctx, hdr, c.buffer, call); err != nil {
 		return nil, fmt.Errorf("unwrap packet: %w", err)

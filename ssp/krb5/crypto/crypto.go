@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package crypto
 
 import (
@@ -16,6 +18,7 @@ type Cipher interface {
 	Unwrap(context.Context, uint64, []byte, []byte) ([]byte, bool, error)
 	ParseSignature(context.Context, []byte) ([]byte, []byte, error)
 	MakeSignature(context.Context, uint64, [][]byte) ([]byte, error)
+	VerifySignature(context.Context, uint64, [][]byte, []byte) (bool, error)
 	Size(context.Context, bool) int
 }
 
@@ -30,16 +33,16 @@ type CipherSetting struct {
 	IsLocal bool
 	// DCEStyle is true if the cipher is DCE style.
 	DCEStyle bool
+	// NotCounted is true if the login asked neither for replay detection nor
+	// for sequencing. Windows then writes the number 0 into every message.
+	NotCounted bool
 }
 
 func NewCipher(ctx context.Context, setting CipherSetting) (Cipher, error) {
 	switch setting.Type.GetETypeID() {
-	case etypeID.AES128_CTS_HMAC_SHA1_96, etypeID.AES256_CTS_HMAC_SHA1_96:
+	case etypeID.AES128_CTS_HMAC_SHA1_96, etypeID.AES256_CTS_HMAC_SHA1_96,
+		etypeID.AES128_CTS_HMAC_SHA256_128, etypeID.AES256_CTS_HMAC_SHA384_192:
 		return NewAESCipher(ctx, setting)
-	case etypeID.RC4_HMAC:
-		return NewRC4Cipher(ctx, setting)
-	case etypeID.DES_CBC_MD5, etypeID.DES_CBC_CRC:
-		return NewDESCipher(ctx, setting)
 	default:
 		return nil, fmt.Errorf("unsupported encryption type %d", setting.Type.GetETypeID())
 	}

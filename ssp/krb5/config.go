@@ -1,12 +1,12 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package krb5
 
 import (
 	"encoding/binary"
-	"os"
+	"errors"
 	"strings"
 	"time"
-
-	v8_config "github.com/jcmturner/gokrb5/v8/config"
 
 	"github.com/jcmturner/gofork/encoding/asn1"
 
@@ -14,8 +14,6 @@ import (
 	"github.com/oiweiwei/gokrb5.fork/v9/config"
 	"github.com/oiweiwei/gokrb5.fork/v9/iana/etypeID"
 	"github.com/oiweiwei/gokrb5.fork/v9/iana/flags"
-	"github.com/oiweiwei/gokrb5.fork/v9/service"
-	"github.com/oiweiwei/gokrb5.fork/v9/types"
 
 	"github.com/oiweiwei/go-msrpc/ssp/credential"
 	"github.com/oiweiwei/go-msrpc/ssp/gssapi"
@@ -50,22 +48,9 @@ type Config struct {
 
 	// service settings.
 
-	// KeytabPrincipal used to override the principal name
-	// used to find the key in the keytab.
-	KeytabPrincipal string
 	// SName used provide a specific service name to the
 	// service settings.
 	SName string
-	// RequireHostAddr indicates if the service should require
-	// the host address to be included in the ticket.
-	RequireHostAddr bool
-	// DisablePACDecoding used to configure service side to
-	// enable/disable PAC decoding if the PAC is present.
-	// Defaults to enabled if not specified.
-	DisablePACDecoding bool
-	// ClientAddress used to configure service side with the
-	// clients host address to be used during validation.
-	ClientAddress *types.HostAddress
 	// MaxClockSkew returns the maximum acceptable clock skew
 	// between the service and the issue time of kerberos tickets.
 	// If none is defined a duration of 5 minutes is returned.
@@ -85,6 +70,10 @@ type Config struct {
 	// AnyServiceClassSPN used to match service tickets only
 	// by hostname.
 	AnyServiceClassSPN bool
+
+	// ChannelBindings is gss_channel_bindings_struct as ntlm.Config has it;
+	// its MD5 goes out in the authenticator (RFC 4121 4.1.1.2).
+	ChannelBindings []byte
 }
 
 func (c *Config) Accept(ff []byte, apOptions asn1.BitString) {
@@ -135,22 +124,8 @@ func (c *Config) Accept(ff []byte, apOptions asn1.BitString) {
 
 func (c *Config) GetKRB5Config() *config.Config {
 
-	switch conf := (any)(c.KRB5Config).(type) {
-	case *config.Config:
-		return conf
-	case *v8_config.Config:
-		realms := make([]config.Realm, len(conf.Realms))
-		for i := range conf.Realms {
-			realms[i] = config.Realm(conf.Realms[i])
-		}
-		return &config.Config{
-			LibDefaults: config.LibDefaults(conf.LibDefaults),
-			Realms:      realms,
-			DomainRealm: (config.DomainRealm)(conf.DomainRealm),
-		}
-	}
-
-	return nil
+	conf, _ := c.KRB5Config.(*config.Config)
+	return conf
 }
 
 func (c *Config) FlagIsSet(f gssapi.Cap) bool {
@@ -162,26 +137,9 @@ func (c *Config) FlagIsSet(f gssapi.Cap) bool {
 	return false
 }
 
-var DefaultKRB5ConfPath = "/etc/krb5.conf"
-
-// NewConfig function returns the default configuration. (or
-// configuration under KRB5_CONFIG environment variable).
+// NewConfig function returns the default configuration. No file and
+// no environment variable of the machine is read.
 func NewConfig() *Config {
-
-	var p string
-
-	if p = os.Getenv("KRB5_CONFIG"); p == "" {
-		p = DefaultKRB5ConfPath
-	}
-
-	if c, _ := config.Load(p); c != nil {
-		return &Config{
-			KRB5Config:         ParsedLibDefaults(c),
-			DCEStyle:           true,
-			DisablePAFXFAST:    true,
-			AnyServiceClassSPN: true,
-		}
-	}
 
 	c := config.New()
 
@@ -195,19 +153,14 @@ func NewConfig() *Config {
 
 func LoadKRB5Conf(p string) (*config.Config, error) {
 
-	if p != "" {
-		c, err := config.Load(p)
-		if err != nil {
-			return nil, err
-		}
-		return ParsedLibDefaults(c), nil
+	if p == "" {
+		return nil, errors.New("neither Kerberos settings nor a path to them")
 	}
 
-	if p = os.Getenv("KRB5_CONFIG"); p == "" {
-		p = DefaultKRB5ConfPath
+	c, err := config.Load(p)
+	if err != nil {
+		return nil, err
 	}
-
-	c, _ := config.Load(p)
 	return ParsedLibDefaults(c), nil
 }
 
@@ -245,19 +198,11 @@ func parseETypes(s []string, w bool) []int32 {
 
 func IsValidCredential(cred any) bool {
 
-	if genericCred, ok := cred.(credential.Credential); ok {
-		cred = credential.V8ToV9(genericCred)
-	}
-
 	if _, ok := cred.(credential.Keytab); ok {
 		return true
 	}
 
 	if _, ok := cred.(credential.Password); ok {
-		return true
-	}
-
-	if _, ok := cred.(credential.NTHash); ok {
 		return true
 	}
 
@@ -270,39 +215,6 @@ func IsValidCredential(cred any) bool {
 	}
 
 	return false
-}
-
-// ServiceSettings function returns the set of options for the
-// service settings.
-func (c *Config) ServiceSettings() []func(*service.Settings) {
-
-	o := make([]func(*service.Settings), 0, 6)
-
-	if c.KeytabPrincipal != "" {
-		o = append(o, service.KeytabPrincipal(c.KeytabPrincipal))
-	}
-
-	if c.SName != "" {
-		o = append(o, service.SName(c.SName))
-	}
-
-	if c.RequireHostAddr {
-		o = append(o, service.RequireHostAddr(c.RequireHostAddr))
-	}
-
-	if c.DisablePACDecoding {
-		o = append(o, service.DecodePAC(false))
-	}
-
-	if c.ClientAddress != nil {
-		o = append(o, service.ClientAddress(*c.ClientAddress))
-	}
-
-	if c.MaxClockSkew != 0 {
-		o = append(o, service.MaxClockSkew(c.MaxClockSkew))
-	}
-
-	return o
 }
 
 // ClientSettings function returns the set of options for the

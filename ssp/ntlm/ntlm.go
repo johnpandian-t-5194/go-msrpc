@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 // package ntlm implements the NTLM client security service as described in
 // MS-NLMP (https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nlmp).
 //
@@ -815,7 +817,5 @@ func (ft Filetime) AsTime() time.Time {
 	nsec := int64(ft)
 	// change starting time to the Epoch (00:00:00 UTC, January 1, 1970)
 	nsec -= 116444736000000000
-	// convert into nanoseconds
-	// nsec *= 100
-	return time.Unix(nsec/10000000, nsec%10000000)
+	return time.Unix(nsec/10000000, nsec%10000000*100)
 }

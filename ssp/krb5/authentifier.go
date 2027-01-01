@@ -1,17 +1,19 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package krb5
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
+	"strings"
+	"time"
 
 	"github.com/oiweiwei/gokrb5.fork/v9/client"
 	"github.com/oiweiwei/gokrb5.fork/v9/credentials"
 	krb_crypto "github.com/oiweiwei/gokrb5.fork/v9/crypto"
-	"github.com/oiweiwei/gokrb5.fork/v9/iana/etypeID"
 	"github.com/oiweiwei/gokrb5.fork/v9/iana/nametype"
 	"github.com/oiweiwei/gokrb5.fork/v9/messages"
-	"github.com/oiweiwei/gokrb5.fork/v9/service"
 	"github.com/oiweiwei/gokrb5.fork/v9/spnego"
 	"github.com/oiweiwei/gokrb5.fork/v9/types"
 
@@ -26,8 +28,6 @@ type Authentifier struct {
 	Config *Config
 	// The kerberos client.
 	client *client.Client
-	// The service settings.
-	service *service.Settings
 	// The AP Req message.
 	APReq *messages.APReq
 	// The AP Rep message.
@@ -49,28 +49,13 @@ type SecurityService struct {
 	InboundCipher          crypto.Cipher
 }
 
-func (a *Authentifier) makeService(context.Context) (*service.Settings, error) {
-	kt, ok := credential.V8ToV9(a.Config.Credential).(credential.Keytab)
-	if !ok {
-		return nil, fmt.Errorf("krb5: make service: invalid credential type: %T", a.Config.Credential)
-	}
-	return service.NewSettings(kt.Keytab(), a.Config.ServiceSettings()...), nil
-}
-
 func (a *Authentifier) tryLoadCCache(context.Context) (*credentials.CCache, bool, error) {
-	p := a.Config.CCachePath
-	if p != "" {
+	if p := a.Config.CCachePath; p != "" {
 		cc, err := credentials.LoadCCache(p)
 		if err != nil {
 			return nil, false, fmt.Errorf("load ccache: %w", err)
 		}
 		return cc, true, nil
-	}
-
-	if p = os.Getenv("KRB5_CCACHE"); p != "" {
-		if cc, _ := credentials.LoadCCache(p); cc != nil {
-			return cc, true, nil
-		}
 	}
 
 	return nil, false, nil
@@ -97,6 +82,9 @@ func (a *Authentifier) makeClient(ctx context.Context) (*client.Client, error) {
 	}
 
 	creds := credentials.New(a.Config.Credential.UserName(), a.Config.Credential.DomainName())
+	if n := a.Config.Credential.UserName(); strings.Contains(n, "@") {
+		creds.SetCName(types.PrincipalName{NameType: nametype.KRB_NT_ENTERPRISE, NameString: []string{n}})
+	}
 	if ok {
 		// ccache is present.
 		cli, err = client.NewFromCCacheOptionalTGT(cc, a.Config.GetKRB5Config(), a.Config.ClientSettings()...)
@@ -110,17 +98,11 @@ func (a *Authentifier) makeClient(ctx context.Context) (*client.Client, error) {
 			a.Config.GetKRB5Config(), a.Config.ClientSettings()...)
 	}
 
-	switch cred := credential.V8ToV9(a.Config.Credential).(type) {
+	switch cred := a.Config.Credential.(type) {
 	case credential.Password:
 		cli.Credentials = creds.WithPassword(cred.Password())
 	case credential.Keytab:
 		cli.Credentials = creds.WithKeytab(cred.Keytab())
-	case credential.NTHash:
-		cli.Credentials = creds.WithEncryptionKey(types.EncryptionKey{
-			KeyType:  etypeID.RC4_HMAC,
-			KeyValue: cred.NTHash(),
-		})
-		setEnctype(cli, etypeID.RC4_HMAC)
 	case credential.EncryptionKey:
 		cli.Credentials = creds.WithEncryptionKey(types.EncryptionKey{
 			KeyType:  int32(cred.KeyType()),
@@ -151,7 +133,24 @@ func (a *Authentifier) makeClient(ctx context.Context) (*client.Client, error) {
 func setEnctype(cli *client.Client, etype int32) {
 	cli.Config.LibDefaults.DefaultTGSEnctypeIDs = []int32{etype}
 	cli.Config.LibDefaults.DefaultTktEnctypeIDs = []int32{etype}
-	cli.Config.LibDefaults.DefaultTktEnctypeIDs = []int32{etype}
+	cli.Config.LibDefaults.PermittedEnctypeIDs = []int32{etype}
+}
+
+// firstNumber is a sequence number of 32 bits, which some servers write as a negative one.
+func firstNumber(n int64) uint64 {
+	return uint64(uint32(n))
+}
+
+// ErrNotForUs is an answer to another message than the one that was sent (RFC 4120, section 3.2.5).
+var ErrNotForUs = errors.New("the server's answer has another time than our message")
+
+// checkTime compares the time in the answer of the server with that in our message.
+func (a *Authentifier) checkTime() error {
+	ours, theirs := a.APReq.Authenticator, a.APRep.DecryptedEncPart
+	if ours.CTime.Unix() != theirs.CTime.Unix() || ours.Cusec != theirs.Cusec {
+		return ErrNotForUs
+	}
+	return nil
 }
 
 // makeSecurityService function sets up the security service for
@@ -163,14 +162,17 @@ func (a *Authentifier) makeSecurityService(ctx context.Context) error {
 		a.state = &SecurityService{
 			Key:                    a.APRep.DecryptedEncPart.Subkey,
 			IsSubKey:               true,
-			OutboundSequenceNumber: uint64(a.APReq.Authenticator.SeqNumber),
-			InboundSequenceNumber:  uint64(a.APRep.DecryptedEncPart.SequenceNumber),
+			OutboundSequenceNumber: firstNumber(a.APReq.Authenticator.SeqNumber),
+			InboundSequenceNumber:  firstNumber(a.APRep.DecryptedEncPart.SequenceNumber),
+		}
+		if a.Config.IsServer {
+			a.state.OutboundSequenceNumber, a.state.InboundSequenceNumber = a.state.InboundSequenceNumber, a.state.OutboundSequenceNumber
 		}
 	} else {
 		a.state = &SecurityService{
 			Key:                    a.SessionKey,
-			OutboundSequenceNumber: uint64(a.APReq.Authenticator.SeqNumber),
-			InboundSequenceNumber:  uint64(a.APReq.Authenticator.SeqNumber),
+			OutboundSequenceNumber: firstNumber(a.APReq.Authenticator.SeqNumber),
+			InboundSequenceNumber:  firstNumber(a.APReq.Authenticator.SeqNumber),
 		}
 	}
 
@@ -185,6 +187,8 @@ func (a *Authentifier) makeSecurityService(ctx context.Context) error {
 		IsSubKey: a.state.IsSubKey,
 		IsLocal:  true,
 		DCEStyle: a.Config.DCEStyle,
+
+		NotCounted: !a.Config.FlagIsSet(gssapi.ReplayDetection) && !a.Config.FlagIsSet(gssapi.Sequencing),
 	})
 	if err != nil {
 		return fmt.Errorf("client cipher: %w", err)
@@ -196,6 +200,8 @@ func (a *Authentifier) makeSecurityService(ctx context.Context) error {
 		IsSubKey: a.state.IsSubKey,
 		IsLocal:  false,
 		DCEStyle: a.Config.DCEStyle,
+
+		NotCounted: !a.Config.FlagIsSet(gssapi.ReplayDetection) && !a.Config.FlagIsSet(gssapi.Sequencing),
 	})
 	if err != nil {
 		return fmt.Errorf("server cipher: %w", err)
@@ -219,6 +225,8 @@ func (a *Authentifier) APRequest(ctx context.Context) ([]byte, error) {
 	if a.client, err = a.makeClient(ctx); err != nil {
 		return nil, fmt.Errorf("krb5: init: apreq: make client: %w", err)
 	}
+	// each login has a client of its own, which keeps neither password nor ticket.
+	defer a.client.Destroy()
 
 	// affirm only for password and key (keytab) credentials. if ccache is used,
 	// it should fail on getting service ticket.
@@ -233,7 +241,7 @@ func (a *Authentifier) APRequest(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("krb5: init: apreq: get service ticket: %w", err)
 	}
 
-	tok, err := spnego.NewKRB5TokenAPREQ(a.client, tkt, key, a.Config.Flags, a.Config.APOptions)
+	tok, err := spnego.NewKRB5TokenAPREQWithBindings(a.client, tkt, key, a.Config.Flags, a.Config.APOptions, a.Config.ChannelBindings)
 	if err != nil {
 		return nil, fmt.Errorf("krb5: init: apreq: call new_krb5_token_apreq: %w", err)
 	}
@@ -269,8 +277,9 @@ func (a *Authentifier) VerifyAPRequest(ctx context.Context, b []byte) ([]byte, e
 
 	var err error
 
-	if a.service, err = a.makeService(ctx); err != nil {
-		return nil, fmt.Errorf("krb5: verify apreq: make service: %w", err)
+	kt, ok := a.Config.Credential.(credential.Keytab)
+	if !ok {
+		return nil, fmt.Errorf("krb5: verify apreq: invalid credential type: %T", a.Config.Credential)
 	}
 
 	if b[0] == 0x60 {
@@ -287,7 +296,11 @@ func (a *Authentifier) VerifyAPRequest(ctx context.Context, b []byte) ([]byte, e
 		}
 	}
 
-	if ok, _, err := service.VerifyAPREQ(a.APReq, a.service); err != nil {
+	skew := a.Config.MaxClockSkew
+	if skew == 0 {
+		skew = 5 * time.Minute
+	}
+	if ok, err := a.APReq.Verify(kt.Keytab(), skew, types.HostAddress{}, nil); err != nil {
 		return nil, fmt.Errorf("krb5: verify apreq: verify apreq: %w", err)
 	} else if !ok {
 		return nil, fmt.Errorf("krb5: verify apreq: invalid apreq")
@@ -380,6 +393,10 @@ func (a *Authentifier) APReply(ctx context.Context, b []byte) ([]byte, error) {
 		return nil, fmt.Errorf("krb5: init: aprep: decrypt enc part: %w", err)
 	}
 
+	if err := a.checkTime(); err != nil {
+		return nil, fmt.Errorf("krb5: init: aprep: %w", err)
+	}
+
 	ap, err := messages.NewAPRep(a.SessionKey, messages.NewEncAPRepPart(a.APRep.DecryptedEncPart.SequenceNumber))
 	if err != nil {
 		return nil, fmt.Errorf("krb5: init: aprep: new aprep: %w", err)
@@ -414,13 +431,15 @@ func (a *Authentifier) MakeOutboundSignature(ctx context.Context, forSign [][]by
 	return sgn, nil
 }
 
-func (a *Authentifier) MakeInboundSignature(ctx context.Context, forSign [][]byte) ([]byte, error) {
-	sgn, err := a.state.InboundCipher.MakeSignature(ctx, a.state.InboundSequenceNumber, forSign)
+func (a *Authentifier) VerifyInboundSignature(ctx context.Context, forSign [][]byte, sgn []byte) (bool, error) {
+	ok, err := a.state.InboundCipher.VerifySignature(ctx, a.state.InboundSequenceNumber, forSign, sgn)
 	if err != nil {
-		return nil, fmt.Errorf("krb5: make inbound signature: %w", err)
+		return ok, fmt.Errorf("krb5: verify inbound signature: %w", err)
 	}
-	a.state.InboundSequenceNumber++
-	return sgn, nil
+	if ok {
+		a.state.InboundSequenceNumber++
+	}
+	return ok, nil
 }
 
 func (a *Authentifier) WrapOutboundPayload(ctx context.Context, payload []byte, conf bool) ([]byte, error) {

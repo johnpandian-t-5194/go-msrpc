@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package dcerpc
 
 import (
@@ -114,6 +116,15 @@ type Body struct {
 	chnk *ndr.WaitChunk
 	// done.
 	done bool
+	// fault is a panic of the marshaling routine.
+	fault error
+}
+
+// Fault is the error of a marshaling routine that ended with a panic.
+func (body *Body) Fault() error {
+	body.mu.Lock()
+	defer body.mu.Unlock()
+	return body.fault
 }
 
 func (body *Body) SetDone() {
@@ -144,12 +155,19 @@ func NewBody(ctx context.Context, op Operation, p *Presentation, marshal bool) *
 	go func() {
 		// done will indicate the end of marshaling.
 		defer body.SetDone()
+		defer guard("the coding of a body", func(err error) {
+			body.mu.Lock()
+			body.fault = err
+			body.mu.Unlock()
+		})
 		if marshal {
 			body.ndr.Write(nil) // do nil write.
 			op.MarshalNDRRequest(ctx, body.ndr)
 		} else {
 			body.ndr.Read(nil) // do nil read.
-			op.UnmarshalNDRResponse(ctx, body.ndr)
+			if err := op.UnmarshalNDRResponse(ctx, body.ndr); err != nil {
+				body.ndr.SetErr(err)
+			}
 		}
 	}()
 
@@ -161,10 +179,16 @@ func NewBody(ctx context.Context, op Operation, p *Presentation, marshal bool) *
 func (body *Body) DecodeFrom(b []byte, frmt ndr.DataRepresentation, maxLen int) (int, error) {
 
 	if body.IsDone() {
+		if body != nil && body.Fault() != nil {
+			return 0, body.Fault()
+		}
 		return 0, io.EOF
 	}
 
 	n := body.chnk.Wait(b, frmt, maxLen)
+	if err := body.Fault(); err != nil {
+		return n, err
+	}
 	if body.ndr.Err() != nil {
 		return n, body.ndr.Err()
 	}
@@ -187,10 +211,16 @@ func (body *Body) Close() {
 func (body *Body) EncodeTo(b []byte, frmt ndr.DataRepresentation, maxLen int) (int, error) {
 
 	if body.IsDone() {
+		if body != nil && body.Fault() != nil {
+			return 0, body.Fault()
+		}
 		return 0, io.EOF
 	}
 
 	n := body.chnk.Wait(b, frmt, maxLen)
+	if err := body.Fault(); err != nil {
+		return n, err
+	}
 	if body.ndr.Err() != nil {
 		return n, body.ndr.Err()
 	}
@@ -217,7 +247,10 @@ func (c *transport) IsSecurePacket(ctx context.Context, pkt *Packet) bool {
 
 // DecodeFragmentFromBuffer function decodes the fragment in buffer `raw`, unwraps the contents
 // of the stub and returns the packet.
-func (c *transport) DecodePacket(ctx context.Context, pkt *Packet, raw []byte) (*Packet, error) {
+func (c *transport) DecodePacket(ctx context.Context, pkt *Packet, raw []byte) (_ *Packet, err error) {
+
+	// the lengths in a packet are the server's.
+	defer guard("the reading of a packet", func(fault error) { err = fault })
 
 	raw = raw[:c.settings.MaxRecvFrag]
 
@@ -226,6 +259,12 @@ func (c *transport) DecodePacket(ctx context.Context, pkt *Packet, raw []byte) (
 	// unmarshal header.
 	if err := pkt.Header.ReadFrom(ctx, r); err != nil {
 		return nil, fmt.Errorf("read_header: %v", err)
+	}
+	if !pkt.Header.PacketDRep.IsIEEE() {
+		return nil, fmt.Errorf("read_header: floating point numbers in the format 0x%08x", uint32(pkt.Header.PacketDRep))
+	}
+	if pkt.Header.FragLength < HeaderSize || int(pkt.Header.FragLength) > len(raw) {
+		return nil, fmt.Errorf("read_header: a packet of %d bytes: %w", pkt.Header.FragLength, ErrLength)
 	}
 	// set proper fragment length.
 	pkt.raw, pkt.end = raw[:pkt.Header.FragLength], int(pkt.Header.FragLength)
@@ -293,7 +332,9 @@ func (c *transport) DecodePacket(ctx context.Context, pkt *Packet, raw []byte) (
 		return nil, ErrShutdown
 	}
 	// set proper beginning of the stub data.
-	pkt.start = r.Offset()
+	if pkt.start = r.Offset(); pkt.start > pkt.end {
+		return nil, fmt.Errorf("read_pdu_header: the content ends at %d and begins at %d: %w", pkt.end, pkt.start, ErrLength)
+	}
 
 	// read auth data.
 	if c.IsSecurePacket(ctx, pkt) {
@@ -409,7 +450,9 @@ func (c *transport) EncodePacket(ctx context.Context, pkt *Packet, raw []byte) e
 		return fmt.Errorf("write_pdu_header: %v", err)
 	}
 	// end of header / start of stub data.
-	pkt.start = w.Offset()
+	if pkt.start = w.Offset(); pkt.start > pkt.end {
+		return fmt.Errorf("encode_packet: insufficient buffer size for the header (%d bytes)", pkt.start)
+	}
 	// encode stub data.
 	n, err := pkt.Body.EncodeTo(raw[pkt.start:pkt.end], pkt.Header.PacketDRep, 0)
 	if err != nil {
@@ -448,6 +491,9 @@ func (c *transport) EncodePacket(ctx context.Context, pkt *Packet, raw []byte) e
 		pad := (4 - (pkt.end % 4)) % 4
 		// pad to avoid cryptographic residue.
 		pad += (16 - ((n + pad) % 16)) % 16
+		if need := pkt.end + pad + SecurityTrailerSize + len(pkt.AuthData); need > len(raw) {
+			return fmt.Errorf("encode_packet: insufficient buffer size for auth data (%d bytes)", need)
+		}
 		if _, err := w.Write(zeroPad[:pad]); err != nil {
 			return fmt.Errorf("write_auth_pad: %v", err)
 		}

@@ -1,7 +1,8 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package krb5
 
 import (
-	"bytes"
 	"context"
 
 	"github.com/oiweiwei/gokrb5.fork/v9/iana/flags"
@@ -72,6 +73,14 @@ func (Mechanism) New(ctx context.Context) (gssapi.Mechanism, error) {
 
 	if cc.TargetName != "" {
 		c.SName = cc.TargetName
+	}
+
+	if cc.ChannelBindings != nil {
+		b, err := cc.ChannelBindings.Marshal()
+		if err != nil {
+			return nil, gssapi.ContextError(ctx, gssapi.BadBindings, gssapi.ErrBadBindings)
+		}
+		c.ChannelBindings = b
 	}
 
 	if cc.Capabilities.IsSet(gssapi.Anonymity) {
@@ -398,12 +407,12 @@ func (m *Mechanism) VerifySignature(ctx context.Context, tok *gssapi.MessageToke
 		}
 	}
 
-	expSgn, err := m.MakeInboundSignature(ctx, [][]byte{tok.Payload})
+	ok, err := m.VerifyInboundSignature(ctx, [][]byte{tok.Payload}, tok.Signature)
 	if err != nil {
 		return gssapi.ContextError(ctx, gssapi.Failure, err)
 	}
 
-	if !bytes.Equal(tok.Signature, expSgn) {
+	if !ok {
 		return gssapi.ContextError(ctx, gssapi.BadMIC, gssapi.ErrBadMIC)
 	}
 
@@ -420,12 +429,12 @@ func (m *Mechanism) VerifySignatureEx(ctx context.Context, tokEx *gssapi.Message
 		}
 	}
 
-	expSgn, err := m.MakeInboundSignature(ctx, forSign)
+	ok, err := m.VerifyInboundSignature(ctx, forSign, tokEx.Signature)
 	if err != nil {
 		return gssapi.ContextError(ctx, gssapi.Failure, err)
 	}
 
-	if !bytes.Equal(tokEx.Signature, expSgn) {
+	if !ok {
 		return gssapi.ContextError(ctx, gssapi.BadMIC, gssapi.ErrBadMIC)
 	}
 

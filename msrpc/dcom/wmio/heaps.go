@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package wmio
 
 import "bytes"
@@ -13,7 +15,14 @@ import "bytes"
 // represents the current heap.
 type Heaps struct {
 	hs []*Heap
+	// count is how many references were read.
+	count int
+	// taken is the memory of all texts and lists that were read, most what it may be.
+	taken, most int
 }
+
+// mostRefs ends an object whose references lead in circles.
+const mostRefs = 1 << 18
 
 // SetHeap function sets the current (last) heap element buffer
 // to the bytes `h`.

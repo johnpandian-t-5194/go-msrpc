@@ -1,3 +1,5 @@
+// Changed by ZOHO Corporation, see README.md in third_party.
+
 package ntlm
 
 import (
@@ -336,6 +338,10 @@ func (m *Mechanism) UnwrapEx(ctx context.Context, tokEx *gssapi.MessageTokenEx) 
 	sgn, err := m.MakeInboundSignature(ctx, chk)
 	if err != nil {
 		return nil, gssapi.ContextError(ctx, gssapi.Failure, err)
+	}
+
+	if !bytes.Equal(tokEx.Signature, sgn) {
+		return nil, gssapi.ContextError(ctx, gssapi.BadMIC, gssapi.ErrBadMIC)
 	}
 
 	return &gssapi.MessageTokenEx{
